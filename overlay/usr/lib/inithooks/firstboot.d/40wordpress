@@ -1,4 +1,7 @@
 #!/bin/bash -e
+# reconfigure: yes
+# reconfigure-title: WordPress
+# reconfigure-description: Change the administrator password, email and site address.
 # set wordpress admin password and email
 
 . /etc/default/inithooks
