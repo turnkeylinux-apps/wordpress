@@ -1,0 +1,64 @@
+#!/bin/bash
+# Tell Apache which reverse proxies to trust, so that WordPress sees the real
+# address of visitors and knows when they use HTTPS.
+set -euo pipefail
+
+NAME=turnkey-wordpress-proxy
+CONF=/etc/apache2/conf-available/$NAME.conf
+
+usage() {
+    cat <<USAGE
+Syntax: $NAME ADDRESS [ADDRESS...] | --off | --status
+
+    ADDRESS     IP address or network (CIDR) of a reverse proxy, e.g.
+                192.0.2.10. Give only proxies that you control: what they say
+                about visitors is believed.
+    --off       trust no proxy (default of the appliance)
+    --status    show the current setting
+
+The proxy has to send the headers Host, X-Forwarded-For and X-Forwarded-Proto.
+USAGE
+}
+
+[[ $# -gt 0 ]] || { usage >&2; exit 1; }
+case $1 in
+    -h|--help) usage; exit 0;;
+    --status)
+        if [[ -e /etc/apache2/conf-enabled/$NAME.conf ]]; then
+            sed -n 's/^RemoteIPInternalProxy //p' "$CONF"
+        else
+            echo off
+        fi
+        exit 0;;
+esac
+[[ $(id -u) -eq 0 ]] || { echo "$NAME must run as root" >&2; exit 1; }
+
+if [[ $1 == --off ]]; then
+    a2disconf -q "$NAME"
+    systemctl reload apache2
+    exit 0
+fi
+
+for address in "$@"; do
+    python3 -c 'import ipaddress, sys; ipaddress.ip_network(sys.argv[1])' \
+        "$address" 2>/dev/null || {
+        echo "not an IP address or network: $address" >&2; exit 1; }
+done
+
+{
+    echo "# Written by $NAME"
+    echo "RemoteIPHeader X-Forwarded-For"
+    printf 'RemoteIPInternalProxy %s\n' "$@"
+    for address in "$@"; do
+        echo "SetEnvIfExpr \"%{CONN_REMOTE_ADDR} -ipmatch '$address' && %{HTTP:X-Forwarded-Proto} == 'https'\" HTTPS=on"
+    done
+} >"$CONF"
+a2enmod -q remoteip
+a2enconf -q "$NAME"
+if ! apache2ctl configtest 2>/dev/null; then
+    a2disconf -q "$NAME"
+    echo "Apache does not accept the setting: nothing enabled" >&2
+    exit 1
+fi
+systemctl reload apache2
+echo "Trusted reverse proxies: $*"

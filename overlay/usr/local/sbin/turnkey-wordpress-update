@@ -1,35 +1,148 @@
 #!/bin/bash
+# Update WordPress core. Core files belong to root, so this runs as root, but
+# it never loads WordPress as root: wp-content is writable by the web server.
 set -euo pipefail
 
 WPROOT=/var/www/wordpress
 USER=www-data
+BACKUPS=/var/backups/wordpress
+KEEP=3
+CORE_DIRS=(wp-admin wp-includes)
 
-test "$(id -u)" -eq 0 || {
-    echo "turnkey-wordpress-update must run as root" >&2
-    exit 1
+usage() {
+    cat <<USAGE
+Syntax: $(basename "$0") [--minor] [--auto]
+
+    --minor     stay on the installed branch: security and maintenance
+                releases only (e.g. 7.2 to 7.2.1)
+    --auto      used by cron: wait up to one hour first, and print only
+                updates and errors
+
+The previous core files and the database are saved in $BACKUPS
+(the last $KEEP updates are kept). Plugins, themes and uploads are not changed
+and are not part of that backup.
+USAGE
 }
 
-if [[ -L "$WPROOT/.htaccess" ||
-      ( -e "$WPROOT/.htaccess" && ! -f "$WPROOT/.htaccess" ) ]]; then
-    echo "WordPress .htaccess must be a regular file or absent" >&2
-    exit 1
+fatal() { echo "FATAL: $*" >&2; exit 1; }
+
+minor=
+auto=
+for arg in "$@"; do
+    case $arg in
+        --minor)   minor=--minor;;
+        --auto)    auto=yes;;
+        -h|--help) usage; exit 0;;
+        *)         usage >&2; exit 1;;
+    esac
+done
+
+info() { [[ -n $auto ]] || echo "$*"; }
+
+[[ $(id -u) -eq 0 ]] || fatal "turnkey-wordpress-update must run as root"
+if [[ -L $WPROOT/.htaccess ||
+      ( -e $WPROOT/.htaccess && ! -f $WPROOT/.htaccess ) ]]; then
+    fatal "WordPress .htaccess must be a regular file or absent"
 fi
 
-/usr/local/bin/wp --allow-root --path="$WPROOT" core update
-/usr/local/bin/wp --allow-root --path="$WPROOT" core verify-checksums
+exec 9>/run/lock/turnkey-wordpress-update.lock
+flock -n 9 || fatal "another WordPress update is running"
+[[ -z $auto ]] || sleep $((RANDOM % 3600))
 
-chown -R root:root "$WPROOT"
-find "$WPROOT" -type d -exec chmod 0755 {} +
-find "$WPROOT" -type f -exec chmod 0644 {} +
-for runtime_dir in uploads cache upgrade plugins themes; do
-    install -d -o "$USER" -g "$USER" -m 0755 \
-        "$WPROOT/wp-content/$runtime_dir"
-    chown -R "$USER:$USER" "$WPROOT/wp-content/$runtime_dir"
+# Only for wp-cli commands that do not load WordPress: these are safe as root.
+wp_root() { /usr/local/bin/wp --allow-root "$@"; }
+
+# The answer comes from code the web server can change: accept only a version.
+find_update() {
+    turnkey-wp core check-update --force-check ${minor:+"$minor"} \
+            --format=json | python3 -c '
+import json, re, sys
+lines = [l for l in sys.stdin.read().splitlines() if l.startswith("[")]
+if not lines:
+    sys.exit("no answer about WordPress updates")
+found = [u["version"] for u in json.loads(lines[-1])]
+if not all(re.fullmatch(r"[0-9]+([.][0-9]+){1,2}", v) for v in found):
+    sys.exit("unexpected WordPress version")
+if found:
+    print(max(found, key=lambda v: [int(n) for n in v.split(".")]))'
+}
+
+branch() { cut -d. -f1,2 <<<"$1"; }
+
+current=$(wp_root --path="$WPROOT" core version)
+target=$(find_update)
+
+if [[ -z $target || $target == "$current" ]]; then
+    tkl-set-wordpress-perms --reapply
+    info "Success: WordPress $current is up to date."
+    exit 0
+fi
+if [[ $(printf '%s\n' "$current" "$target" | sort -V | tail -1) != "$target" ]]; then
+    fatal "refusing to go from WordPress $current to $target"
+fi
+if [[ -n $minor && $(branch "$target") != "$(branch "$current")" ]]; then
+    fatal "WordPress $target is not a minor update of $current"
+fi
+
+echo "Updating WordPress $current to $target"
+
+# Everything is downloaded, verified and saved before the site is touched.
+new=$(mktemp -d /var/www/.wordpress-update.XXXXXX)
+backup=
+switched=
+
+finish() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    if [[ $rc -ne 0 && -n $switched ]]; then
+        echo "Update failed: restoring WordPress $current" >&2
+        for dir in "${CORE_DIRS[@]}"; do
+            if [[ -d $new/old/$dir ]]; then
+                rm -rf "${WPROOT:?}/$dir"
+                mv "$new/old/$dir" "$WPROOT/$dir"
+            fi
+        done
+        cp -a "$new"/old/files/. "$WPROOT/"
+        zcat "$backup/database.sql.gz" | mariadb wordpress ||
+            echo "Database not restored: see $backup" >&2
+        tkl-set-wordpress-perms --reapply
+        systemctl reload apache2
+    fi
+    rm -f "$WPROOT/.maintenance"
+    rm -rf "$new"
+    exit "$rc"
+}
+trap finish EXIT
+
+wp_root --path="$new/core" core download --version="$target" --skip-content --quiet
+wp_root --path="$new/core" core verify-checksums --version="$target" --quiet
+
+backup=$BACKUPS/$(date +%Y%m%d-%H%M%S)-$current
+install -d -m 0700 "$BACKUPS" "$backup"
+mariadb-dump --single-transaction wordpress | gzip >"$backup/database.sql.gz"
+tar -czf "$backup/core.tar.gz" -C "$WPROOT" --exclude=./wp-content .
+mkdir -p "$new/old/files"
+find "$WPROOT" -maxdepth 1 -type f -exec cp -a -t "$new/old/files" {} +
+
+switched=yes
+# shellcheck disable=SC2016
+echo '<?php $upgrading = time(); ?>' >"$WPROOT/.maintenance"
+for dir in "${CORE_DIRS[@]}"; do
+    mv "$WPROOT/$dir" "$new/old/$dir"
+    mv "$new/core/$dir" "$WPROOT/$dir"
 done
-chown root:"$USER" "$WPROOT/wp-config.php"
-chmod 0640 "$WPROOT/wp-config.php"
+find "$new/core" -maxdepth 1 -type f -exec cp -t "$WPROOT" {} +
+tkl-set-wordpress-perms --reapply
+systemctl reload apache2    # drop the old code from the PHP opcode cache
+rm -f "$WPROOT/.maintenance"
 
-# Keep permalink changes available without replacing merchant rewrite rules.
-touch "$WPROOT/.htaccess"
-chown "$USER:$USER" "$WPROOT/.htaccess"
-chmod 0644 "$WPROOT/.htaccess"
+turnkey-wp core update-db
+wp_root --path="$WPROOT" core verify-checksums
+[[ $(wp_root --path="$WPROOT" core version) == "$target" ]]
+switched=
+
+find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort -r |
+    tail -n +$((KEEP + 1)) | xargs -r rm -rf --
+
+echo "Success: WordPress $target installed; $current saved in $backup"
