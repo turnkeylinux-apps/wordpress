@@ -1,0 +1,5 @@
+# Security and maintenance releases of WordPress core, once a day.
+# Core belongs to root, so WordPress cannot install them by itself.
+# To turn this off, comment out the last line.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+10 3 * * * root turnkey-wordpress-update --minor --auto

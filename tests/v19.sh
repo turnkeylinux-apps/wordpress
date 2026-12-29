@@ -87,7 +87,7 @@ python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["id"] == int(sy
     "$work/rest-post.json" "$post_id"
 
 before=$(turnkey-wp core version)
-test "$before" = 7.1.4
+test "$before" = 7.2
 turnkey-wp core check-update --format=json >"$work/update.json"
 python3 -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])), list)' \
     "$work/update.json"
@@ -102,11 +102,14 @@ test "$(stat -c '%U:%G %a' /var/www/wordpress/wp-config.php)" = \
     'root:www-data 640'
 runuser -u www-data -- test ! -w /var/www/wordpress/index.php
 runuser -u www-data -- test ! -w /var/www/wordpress/wp-config.php
-for dir in uploads cache upgrade plugins themes; do
+for dir in . uploads cache upgrade plugins themes; do
     marker=/var/www/wordpress/wp-content/$dir/.tkl-v19-write-test
     runuser -u www-data -- touch "$marker"
     runuser -u www-data -- rm "$marker"
 done
+
+bash "$(dirname "$0")/content-management.sh"
+bash "$(dirname "$0")/access.sh"
 
 systemctl restart mariadb.service apache2.service
 systemctl --quiet is-active mariadb.service apache2.service
@@ -129,11 +132,11 @@ for key in AUTH_KEY SECURE_AUTH_KEY LOGGED_IN_KEY NONCE_KEY \
 done
 
 cat >"$result" <<EOF
-package_source=official WordPress 7.1.4 archive pinned by SHA-256
+package_source=official WordPress 7.2 archive pinned by SHA-256
 installed_version=$before
-runtime_checks=firstboot, domain validation, initial site email and custom email preservation, administrator authentication, installed RSS parser, permalink settings and public/REST routes, custom rewrite comment preservation, post persistence and authenticated session across restart, updater metadata, core checksums, ownership boundaries, and secret log hygiene
+runtime_checks=firstboot, domain validation, initial site email and custom email preservation, administrator authentication, installed RSS parser, permalink settings and public/REST routes, custom rewrite comment preservation, post persistence and authenticated session across restart, updater metadata, core checksums, ownership boundaries, plugin, theme and translation management, login limit, HTTPS redirect, reverse proxy, and secret log hygiene
 updater_command=turnkey-wp core check-update --format=json; turnkey-wordpress-update as root
 updater_result=valid update JSON, installed version unchanged, and non-root updater use fails closed
 updater_channel=official WordPress stable release channel
-integrity_evidence=WordPress 7.1.4 archive SHA-256 a147146c159362778ecbbbfb07bb20ddf4e85b130f971c824e656a8f938c5f87 plus official per-file core checksums
+integrity_evidence=WordPress 7.2 archive SHA-256 1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7 plus official per-file core checksums
 EOF

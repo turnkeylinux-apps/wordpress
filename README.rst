@@ -19,13 +19,30 @@ and on top of that:
    - Permalinks configuration supported through admin console
      (convenience). WordPress manages its existing ``.htaccess`` rewrite file;
      the application root directory and core files remain root-owned.
-   - Plugin and theme management remains available through WordPress. These
-     directories intentionally contain web-writable executable code; install
-     only updates and extensions you trust.
-   - WordPress core is root-owned and does not update automatically. Apply a
-     supervised core update as ``root`` with ``turnkey-wordpress-update``.
-     The command verifies official WordPress core checksums and restores the
-     appliance ownership boundary after updating.
+   - Plugins, themes and translations are installed and updated in the
+     WordPress dashboard. The ``wp-content`` folder intentionally contains
+     web-writable executable code; install only updates and extensions you
+     trust. The code editor of the dashboard is disabled.
+   - WordPress core is root-owned. Security and maintenance releases (e.g. 7.2
+     to 7.2.1) are installed every night by
+     ``/etc/cron.d/turnkey-wordpress-update``; comment out its last line to
+     turn this off.
+   - Apply major releases as ``root`` with ``turnkey-wordpress-update``, after
+     a backup and, if possible, a trial on a copy of the site. The command
+     verifies official WordPress core checksums, saves the previous core files
+     and the database in ``/var/backups/wordpress``, updates the database and
+     goes back to the previous version if a step fails. Plugins, themes and
+     uploads are not in that backup: use TKLBAM for the whole site.
+   - ``tkl-set-wordpress-perms`` restores the file permissions
+     (``--semi-harden``), or makes plugins and themes read-only for the web
+     server too (``--harden``).
+   - Ten failed logins from an address within 15 minutes stop its logins for
+     15 minutes, and pages asked over HTTP go to HTTPS if that is the address
+     of the site (``wp-content/mu-plugins/turnkey.php``). For two-factor
+     authentication install a plugin.
+   - Behind a reverse proxy, run ``turnkey-wordpress-proxy ADDRESS`` with the
+     address of the proxy: WordPress then sees the real address of visitors
+     and knows when they use HTTPS.
                
 - Landing page provides links to `WordPress plugin search`_, plus a number of
   useful and popular Wordpress plugins (none pre-installed):

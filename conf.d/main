@@ -2,8 +2,8 @@
 
 WPROOT=/var/www/wordpress
 USER=www-data
-WP_VERSION=7.1.4
-WP_ARCHIVE_SHA256=a147146c159362778ecbbbfb07bb20ddf4e85b130f971c824e656a8f938c5f87
+WP_VERSION=7.2
+WP_ARCHIVE_SHA256=1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7
 WP_CLI_VERSION=2.12.0
 WP_CLI_SHA256=ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c
 WP_COMPLETION_SHA256=443ca0610ccae8d2d6aceba0ec4aa7929b87ed6cf54f666afed18d663a18a395
@@ -56,32 +56,35 @@ cd $WPROOT
 turnkey-wp config create --dbname="$DB_NAME" \
                          --dbuser="$DB_NAME" \
                          --dbpass="$DB_PASS" \
-                         --dbprefix="$DB_PREFIX"
-turnkey-wp core install --url="$WP_URL" \
-                        --title="TurnKey Linux" \
-                        --admin_user="$ADMIN_USER" \
-                        --admin_password="$ADMIN_PASS" \
-                        --admin_email="$ADMIN_MAIL"
-
-cat >> $WPROOT/wp-config.php <<EOF
-
+                         --dbprefix="$DB_PREFIX" \
+                         --extra-php <<'PHP'
 define('WP_CACHE', true);
 define('DISABLE_WP_CRON', true);
 
 // WordPress update method
 define('FS_METHOD', 'direct');
 
-// WordPress update policy
+// WordPress update policy. Root owns core: minor releases are installed by
+// /etc/cron.d/turnkey-wordpress-update, major ones by turnkey-wordpress-update.
+// Plugins, themes and translations are managed in the dashboard.
 define('AUTOMATIC_UPDATER_DISABLED', false);
 define('WP_AUTO_UPDATE_CORE', false);
+
+// No code editor in the dashboard; plugins and themes can still be installed.
+define('DISALLOW_FILE_EDIT', true);
 
 // Workaround wp-cli issue with unset HTTP_HOST
 // For more info  see https://github.com/wp-cli/wp-cli/issues/2431 &/or
 // https://make.wordpress.org/cli/handbook/common-issues/#php-notice-undefined-index-on-_server-superglobal
-if ( defined( 'WP_CLI' ) && WP_CLI && ! isset( \$_SERVER['HTTP_HOST'] ) ) {
-    \$_SERVER['HTTP_HOST'] = 'localhost';
+if ( defined( 'WP_CLI' ) && WP_CLI && ! isset( $_SERVER['HTTP_HOST'] ) ) {
+    $_SERVER['HTTP_HOST'] = 'localhost';
 }
-EOF
+PHP
+turnkey-wp core install --url="$WP_URL" \
+                        --title="TurnKey Linux" \
+                        --admin_user="$ADMIN_USER" \
+                        --admin_password="$ADMIN_PASS" \
+                        --admin_email="$ADMIN_MAIL"
 
 # setup apache configuration and complete wordpress installation
 a2dissite 000-default
@@ -109,22 +112,17 @@ UPDATE ${DB_PREFIX}posts SET post_content = 'Getting started...<ul><li><a href="
 </ul></li></ul>' WHERE ID = '1';
 EOF
 
-# Root owns WordPress core and credentials. The web service manages content,
-# extensions and its existing rewrite file, without write access to the root.
-chown -R root:root "$WPROOT"
-find "$WPROOT" -type d -exec chmod 0755 {} +
-find "$WPROOT" -type f -exec chmod 0644 {} +
-for runtime_dir in uploads cache upgrade plugins themes; do
-    install -d -o "$USER" -g "$USER" -m 0755 \
-        "$WPROOT/wp-content/$runtime_dir"
-    chown -R "$USER:$USER" "$WPROOT/wp-content/$runtime_dir"
-done
-chown root:"$USER" "$WPROOT/wp-config.php"
-chmod 0640 "$WPROOT/wp-config.php"
+# Login limit and HTTPS redirect, loaded by WordPress before the plugins
+install -D -m 0644 /usr/local/share/turnkey-wordpress/turnkey.php \
+    "$WPROOT/wp-content/mu-plugins/turnkey.php"
 
-touch "$WPROOT/.htaccess"
-chown "$USER:$USER" "$WPROOT/.htaccess"
-chmod 0644 "$WPROOT/.htaccess"
+# Root owns WordPress core and credentials. The web service owns wp-content,
+# where updates, languages, caches and many plugins create their own folders,
+# and its existing rewrite file, without write access to the root.
+for runtime_dir in uploads cache upgrade plugins themes; do
+    install -d "$WPROOT/wp-content/$runtime_dir"
+done
+/usr/local/sbin/tkl-set-wordpress-perms --semi-harden
 
 # stop mysql server
 service mysql stop

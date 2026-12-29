@@ -1,3 +1,37 @@
+turnkey-wordpress-19.1.2 (1) turnkey; urgency=medium
+
+  * Update WordPress to latest upstream - v7.2.
+
+  * Fix updates of plugins and themes, and installation of translations: the
+    web server now owns the whole wp-content folder. Core files and
+    wp-config.php still belong to root.
+
+  * Install security and maintenance releases of WordPress core every night
+    (/etc/cron.d/turnkey-wordpress-update).
+
+  * turnkey-wordpress-update:
+    - Save the previous core files and the database before an update, and go
+      back to them if a step fails.
+    - Update the database too.
+    - New option '--minor' to stay on the installed branch.
+    - Never load WordPress, its plugins or themes as root.
+
+  * Set the WordPress constants of the appliance before WordPress starts; it
+    logged a PHP warning at each request.
+
+  * Limit failed logins (ten in 15 minutes from an address) and send visitors
+    to HTTPS when that is the address of the site.
+
+  * New command turnkey-wordpress-proxy, to use the site behind a reverse
+    proxy.
+
+  * New command tkl-set-wordpress-perms, to restore the file permissions or
+    make plugins and themes read-only for the web server too.
+
+  * Disable the plugin and theme code editor of the dashboard.
+
+ -- Daniele Lolli (UncleDan) <github@uncledan.it>  Mon, 28 Dec 2026 20:00:00 +0100
+
 turnkey-wordpress-19.1.1 (1) turnkey; urgency=high
 
   * Generate a unique machine ID when a fresh installation starts, so

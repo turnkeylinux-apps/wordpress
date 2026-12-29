@@ -1,0 +1,88 @@
+#!/bin/bash
+# tkl-set-wordpress-perms by Daniele Lolli (UncleDan) feat. Claude Code
+# Two permission models for the WordPress of this appliance; same options as
+# tkl-set-moodle-perms.
+set -euo pipefail
+
+WPROOT=/var/www/wordpress
+USER=www-data
+CONTENT=$WPROOT/wp-content
+
+usage() {
+    cat <<USAGE
+Syntax: $(basename "$0") --semi-harden | --harden | --reapply [--dry-run]
+
+    -sh, --semi-harden  core and wp-config.php belong to root; the web server
+                        can write in wp-content, so plugins, themes and
+                        translations can be installed and updated in the
+                        dashboard. This is the default of the appliance.
+    -hd, --harden       only uploads and cache are writable: plugins, themes
+                        and translations can no longer be installed, updated
+                        or removed in the dashboard, and no longer update by
+                        themselves. Go back to --semi-harden to update them.
+    -r,  --reapply      apply again the model in use
+    -d,  --dry-run      print the commands without running them
+    -h,  --help         show this message
+USAGE
+}
+
+model=
+dry_run=
+for arg in "$@"; do
+    case $arg in
+        -sh|--semi-harden) new=semi-harden;;
+        -hd|--harden)      new=harden;;
+        -r|--reapply)      new=reapply;;
+        -d|--dry-run)      dry_run=yes; continue;;
+        -h|--help)         usage; exit 0;;
+        *)                 usage >&2; exit 1;;
+    esac
+    [[ -z $model ]] || { echo "choose one permission model" >&2; exit 1; }
+    model=$new
+done
+[[ -n $model ]] || { usage >&2; exit 1; }
+[[ $(id -u) -eq 0 ]] || { echo "$(basename "$0") must run as root" >&2; exit 1; }
+[[ -f $WPROOT/wp-config.php && -d $CONTENT ]] || {
+    echo "WordPress not found in $WPROOT" >&2; exit 1; }
+if [[ -L $WPROOT/.htaccess ||
+      ( -e $WPROOT/.htaccess && ! -f $WPROOT/.htaccess ) ]]; then
+    echo "WordPress .htaccess must be a regular file or absent" >&2
+    exit 1
+fi
+
+if [[ $model == reapply ]]; then
+    model=semi-harden
+    [[ $(stat -c %U "$CONTENT") != root ]] || model=harden
+fi
+
+run() {
+    if [[ -n $dry_run ]]; then echo "[DRY-RUN] $*"; else "$@"; fi
+}
+
+core() { run find "$WPROOT" -path "$CONTENT" -prune -o "$@"; }
+
+# Core and credentials
+core -exec chown -h root:root {} +
+core -type d -exec chmod 0755 {} +
+core -type f ! -name wp-config.php -exec chmod 0644 {} +
+run chown root:"$USER" "$WPROOT/wp-config.php"
+run chmod 0640 "$WPROOT/wp-config.php"
+
+# Keep permalink changes available without replacing existing rewrite rules
+run touch "$WPROOT/.htaccess"
+run chown "$USER:$USER" "$WPROOT/.htaccess"
+run chmod 0644 "$WPROOT/.htaccess"
+
+# Content. Stricter modes set by plugins are kept. The web server's own files
+# are changed as the web server, so that a symlink cannot mislead root.
+if [[ $model == semi-harden ]]; then
+    run chown -hR "$USER:$USER" "$CONTENT"
+    run runuser -u "$USER" -- chmod -R u+rwX,go-w "$CONTENT"
+else
+    run chown -hR root:"$USER" "$CONTENT"
+    run chmod -R u+rwX,g+rX,go-w "$CONTENT"
+    for dir in uploads cache; do
+        [[ -d $CONTENT/$dir && ! -L $CONTENT/$dir ]] || continue
+        run chown -hR "$USER:$USER" "$CONTENT/$dir"
+    done
+fi
